@@ -141,6 +141,13 @@ input[type=text]:focus,select:focus{outline:none;border-color:var(--accent);
       <div class="hint" style="margin:-4px 0 9px">For your uploaded illustration. Built-in collections have their own color.</div>
       <div class="swatches" id="bgRow"></div>
     </div>
+    <div class="group hide" id="upGroup">
+      <label class="h">Uploaded image</label>
+      <div class="row"><span>Use image as the whole icon</span><div class="toggle" id="fullToggle"><div class="knob"></div></div></div>
+      <div class="hint">Hides the circle behind it, so the image can fill the whole thumbnail.</div>
+      <div style="margin-top:10px"><span>Size</span> <span id="upSizeVal" style="color:var(--muted)">100%</span>
+        <input type="range" id="upSize" min="30" max="1000" step="5" value="100" style="width:100%"></div>
+    </div>
     <div class="group">
       <div class="row"><label class="h" style="margin:0">Secondary image</label>
         <div class="toggle" id="secToggle"><div class="knob"></div></div></div>
@@ -783,6 +790,7 @@ const state = {
   bgUpload: null,                 // dataURL if a custom circle was uploaded
   main: CONFIG.mainImages[0].id,
   mainUpload: null,               // uploaded illustration (sits on the circle)
+  fullUpload: false,              // uploaded illustration IS the whole icon: no circle behind it
   secondaryOn: false, secondary: CONFIG.secondaryImages[0].id, secUpload: null,
   docsOn: false,                  // "attached documentation" layer (27x27, top-left, 96×96 only)
   docsUpload: null,               // optional uploaded document image (fit into the 27x27 square)
@@ -950,11 +958,11 @@ function buildSVG(S, opts){
   } else {
     circle = `<image href="${mipHref('tint:' + bgId, R.d * u * scl('background'))}" x="${R.gap}" y="${R.gap}" width="${R.d}" height="${R.d}" preserveAspectRatio="none"/>`;
   }
-  place('background', { x:R.gap, y:R.gap, w:R.d, h:R.d }, circle);
+  if (!(state.mainUpload && state.fullUpload)) place('background', { x:R.gap, y:R.gap, w:R.d, h:R.d }, circle);
 
   // 2. illustration — centred on the circle, scaled with it
   if (state.mainUpload){
-    const n = natural[state.mainUpload] || { w:1, h:1 }, FIT = 62 * R.d / 84;
+    const n = natural[state.mainUpload] || { w:1, h:1 }, FIT = state.fullUpload ? R.d : 62 * R.d / 84;   // as the whole icon: fills the circle's footprint
     const bb = TB.fitInside(n, { x:S/2 - FIT/2, y:S/2 - FIT/2, w:FIT, h:FIT });
     place('main', bb, `<image href="${mipHref(state.mainUpload, bb.w * u * scl('main'))}" x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" preserveAspectRatio="xMidYMid meet"/>`);
   } else {
@@ -1047,6 +1055,7 @@ function render(){
     el.innerHTML = buildSVG(S, { px: S * dpr }).svg;
     const svg = el.firstChild; svg.setAttribute('width', S); svg.setAttribute('height', S);
   });
+  if (state.mainUpload && typeof syncSizeSlider === 'function') syncSizeSlider();
   document.getElementById('zoomLabel').textContent = Math.round(state.zoom/3*100) + '%';
   const need = [..._need]; _need = null;
   if (need.length) Promise.all(need.map(buildMip)).then(render);     // first sight of an image: build its chain, then redraw sharp
@@ -1097,7 +1106,7 @@ function buildControls(){
     $('bgRow').appendChild(uploadTile(url => { state.bgUpload = url; renderBg();
       measure(url).then(render); }));
   };
-  renderBg(); updateBgVisibility();
+  renderBg(); buildUploadControls(); updateBgVisibility();
 
   // Main dropdown (+ upload option)
   const ms = $('mainSelect'); ms.innerHTML = '';
@@ -1158,7 +1167,17 @@ function buildControls(){
   buildFlagsUI(); buildSymbolUI();
 }
 
-function updateBgVisibility(){ $('bgGroup').classList.toggle('hide', !state.mainUpload); }
+function updateBgVisibility(){
+  $('bgGroup').classList.toggle('hide', !state.mainUpload || state.fullUpload);
+  $('upGroup').classList.toggle('hide', !state.mainUpload);
+  $('fullToggle').classList.toggle('on', state.fullUpload);
+  syncSizeSlider();
+}
+function syncSizeSlider(){ const v = Math.round((state.scales.main || 1) * 100); $('upSize').value = v; $('upSizeVal').textContent = v + '%'; }
+function buildUploadControls(){
+  $('fullToggle').onclick = () => { state.fullUpload = !state.fullUpload; updateBgVisibility(); render(); };
+  $('upSize').oninput = e => { state.scales.main = (+e.target.value) / 100; $('upSizeVal').textContent = e.target.value + '%'; render(); };
+}
 
 function pickUpload(cb){
   const inp = document.createElement('input'); inp.type='file'; inp.accept='image/*';
@@ -1259,11 +1278,12 @@ function buildDocsUploadUI(){
 
 /* ============================ SAVE / LOAD ============================ */
 // A "design" snapshot is the full editable state minus transient view fields.
-const SNAP_KEYS = ['name','background','bgUpload','main','mainUpload','secondaryOn','secondary','secUpload',
+const SNAP_KEYS = ['name','background','bgUpload','main','mainUpload','fullUpload','secondaryOn','secondary','secUpload',
   'docsOn','docsUpload','yearOn','year','corner','flagCount','flags','flagFrontIsFirst','flagScale',
   'flagUploads','symbolUpload','offsets','scales'];
 function snapshot(){ const o={}; SNAP_KEYS.forEach(k => o[k]=JSON.parse(JSON.stringify(state[k]))); return o; }
-function applySnapshot(s){ SNAP_KEYS.forEach(k => { if (k in s) state[k]=JSON.parse(JSON.stringify(s[k])); }); state.selected=null; }
+function applySnapshot(s){ SNAP_KEYS.forEach(k => { if (k in s) state[k]=JSON.parse(JSON.stringify(s[k])); }); state.selected=null;
+  state.fullUpload = s.fullUpload === true; }   // older designs: off
 
 // Re-sync every control's visual state from `state` (used after loading a design).
 function syncUI(){
@@ -1458,7 +1478,7 @@ function nudge(dx,dy){
 function scaleSelected(mult){
   if (!state.selected) return;
   if (state.selected.indexOf('flag') === 0) return;   // flag size is count-driven
-  state.scales[state.selected] = clamp((state.scales[state.selected]||1) * mult, 0.3, 4);
+  state.scales[state.selected] = clamp((state.scales[state.selected]||1) * mult, 0.3, state.selected === 'main' && state.mainUpload ? 10 : 4);
   render();
 }
 function resetLayer(key){
